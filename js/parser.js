@@ -45,6 +45,34 @@ export function splitChores(text) {
 
 const cleanRoomName = (text) => capitalize(normalize(text).replace(/^(?:the|a|called|named)\s+/, ''));
 
+const NEW_ROOM = /^(?:please\s+)?(?:(?:add|create|new|another)|(?:add|create|make)\s+(?:a|another)|(?:add|create|make)\s+(?:a\s+)?new|a\s+new)\s+room\b[\s,.:]*/i;
+
+/** Read "sun room" or "sun room, sweep and dust the shelves" as a room and any chores with it. */
+function roomWithChores(text) {
+  const plain = text.replace(/[’‘]/g, "'").trim().replace(/^(?:called|named)\s+/i, '');
+  let [, name, rest] = plain.match(/^(.*?)(?:\s*[,:;.]+\s*|\s+needs?\s+(?:to\s+)?|$)(.*)$/is);
+  if (!rest) {
+    // No comma heard: "sun room vacuum the rug".
+    const words = name.split(/\s+/);
+    const at = words.findIndex((word, i) => i > 0 && VERBS.has(word.toLowerCase()) && AFTER_VERB.has(words[i + 1]?.toLowerCase()));
+    if (at > 0) [name, rest] = [words.slice(0, at).join(' '), words.slice(at).join(' ')];
+  }
+  const room = cleanRoomName(name);
+  if (!room) return { type: 'askRoom' };
+  const chores = splitChores(rest);
+  return chores.length ? { type: 'chores', room, chores } : { type: 'room', name: room };
+}
+
+/** The answer to "What is the room called?" */
+export function parseRoomReply(text) {
+  const said = normalize(text);
+  if (!said) return null;
+  if (/^(?:cancel|never ?mind|forget it|undo|no room)$/.test(said)) return { type: 'cancel' };
+  if (/^stop listening$/.test(said)) return { type: 'stopListening' };
+  return roomWithChores(text.replace(NEW_ROOM, '')
+    .replace(/^\s*(?:(?:let's\s+)?(?:call|name)\s+it|it(?:['’]?s| is)(?:\s+called)?)\s+/i, ''));
+}
+
 /** Plan screen: speech adds chores unless the whole phrase is a command. */
 export function parsePlan(text, roomNames = []) {
   const said = normalize(text).replace(/^(?:please|okay|ok)\s+/, '');
@@ -56,10 +84,9 @@ export function parsePlan(text, roomNames = []) {
   const known = [...new Set([...roomNames.map(normalize), ...COMMON_ROOMS])].filter(Boolean)
     .sort((a, b) => b.length - a.length);
 
-  let match = said.match(/^(?:add|create|make|new)(?: a| another)?(?: new)? room (.+)$/) || said.match(/^new room (.+)$/);
-  if (match) return { type: 'room', name: cleanRoomName(match[1]) };
+  if (NEW_ROOM.test(text.trim())) return roomWithChores(text.trim().replace(NEW_ROOM, ''));
 
-  match = said.match(/^(?:(?:go|switch|move|change) to |select |open |add )?(?:the )?(.+)$/);
+  const match = said.match(/^(?:(?:go|switch|move|change) to |select |open |add )?(?:the )?(.+)$/);
   if (match && known.includes(match[1])) return { type: 'room', name: capitalize(match[1]) };
 
   const rooms = known.map((name) => escapeRegExp(name).replace(/ /g, '\\s+')).join('|');

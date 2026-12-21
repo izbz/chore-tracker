@@ -24,14 +24,16 @@ The site appears at `https://<username>.github.io/<repository>/`. On a free GitH
 
 ## Voice commands
 
-Tap **Speak** and allow the microphone.
+Tap **Speak** and allow the microphone. To name a room by voice without saying "new room", tap **Add** with the room box empty. Say "cancel" to back out.
 
 | Screen | Say | Result |
 | --- | --- | --- |
 | Plan | "kitchen", "go to kitchen", "add room sun room" | Selects the room, adding it if needed |
 | Plan | "vacuum the rug, wipe the counters and mop" | Adds three chores to the selected room |
 | Plan | "in the bathroom, scrub the tub" | Adds the chore to that room |
-| Plan | "undo" | Removes the chores just added |
+| Plan | "new room" | Asks for a name; your next words name the room |
+| Plan | "new room sun room, sweep and mop" | Adds the room with its chores |
+| Plan | "undo" | Removes the chores or room just added |
 | Plan | "start cleaning" | Starts the clock |
 | Cleaning | "done", "next" or "split" | Saves the split and moves on |
 | Cleaning | "skip", "pause", "resume", "undo" | Does what it says |

@@ -1,11 +1,11 @@
-import { parsePlan, parseRun, normalize } from './parser.js';
+import { parsePlan, parseRoomReply, parseRun, normalize } from './parser.js';
 import * as S from './session.js';
 import { load, save } from './store.js';
 import { Voice } from './speech.js';
 
 const $ = (id) => document.getElementById(id);
 const state = load();
-const ui = { view: 'plan', drafts: {}, added: [], openEntry: null };
+const ui = { view: 'plan', drafts: {}, added: [], openEntry: null, namingRoom: false };
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const choreCount = () => state.rooms.reduce((n, room) => n + room.chores.length, 0);
@@ -51,6 +51,7 @@ function say(message, { aloud = false } = {}) {
 
 function show(view) {
   ui.view = view;
+  ui.namingRoom = false;
   $('heard').textContent = '';
   say(hint());
   render();
@@ -61,7 +62,7 @@ function hint() {
   if (!Voice.supported) return 'Voice is not available in this browser. Buttons and typing still work.';
   if (ui.view === 'run') return 'Say “done”, “skip”, “pause”, “how long” or “finish session”.';
   if (ui.view === 'history') return 'Voice works on the Plan and cleaning screens.';
-  return selectedRoom() ? `Say what ${selectedRoom().name} needs, or “add room” and a name.` : 'Say a room name to begin, such as “kitchen”.';
+  return selectedRoom() ? `Say what ${selectedRoom().name} needs, or “new room”.` : 'Say a room name to begin, such as “kitchen”.';
 }
 
 function header() {
@@ -92,22 +93,30 @@ function selectOrAddRoom(name) {
   return { room, isNew };
 }
 
-function addChores(names, room) {
+/** Add chores, remembering them (and the room, if it is new) for "undo". */
+function addChores(names, room, isNew = false) {
   const chores = names.map((name) => ({ id: uid(), name }));
   room.chores.push(...chores);
-  ui.added.push(chores.map((chore) => chore.id));
+  ui.added.push({ choreIds: chores.map((chore) => chore.id), roomId: isNew ? room.id : null });
 }
 
 function undoAdd() {
-  const ids = ui.added.pop();
-  if (!ids) return 0;
+  const last = ui.added.pop();
+  if (!last) return 'Nothing to undo.';
   let removed = 0;
   for (const room of state.rooms) {
     const before = room.chores.length;
-    room.chores = room.chores.filter((chore) => !ids.includes(chore.id));
+    room.chores = room.chores.filter((chore) => !last.choreIds.includes(chore.id));
     removed += before - room.chores.length;
   }
-  return removed;
+  // Take back a new room too, unless other chores have been put in it since.
+  const room = state.rooms.find((r) => r.id === last.roomId && !r.chores.length);
+  if (room) {
+    state.rooms = state.rooms.filter((r) => r !== room);
+    if (state.selectedRoomId === room.id) state.selectedRoomId = state.rooms.at(-1)?.id ?? null;
+    return `Removed ${room.name}.`;
+  }
+  return removed ? `Removed ${plural(removed, 'chore')}.` : 'Nothing to undo.';
 }
 
 function removeRoom(room) {
@@ -118,7 +127,15 @@ function removeRoom(room) {
   commit();
 }
 
-function addForm(id, label, button, onAdd) {
+/** Ask for a room name and treat the next thing said as the answer. */
+function askForRoom() {
+  if (!Voice.supported) return say('Type a name for the new room.');
+  voice.start();
+  ui.namingRoom = true;
+  say('What is the new room called?', { aloud: true });
+}
+
+function addForm(id, label, button, onAdd, onEmpty) {
   const input = h('input', {
     id, 'aria-label': label, placeholder: label, autocomplete: 'off', value: ui.drafts[id] ?? '',
     oninput: (e) => { ui.drafts[id] = e.target.value; },
@@ -128,7 +145,10 @@ function addForm(id, label, button, onAdd) {
     onsubmit: (e) => {
       e.preventDefault();
       const text = input.value.trim();
-      if (!text) return input.focus();
+      if (!text) {
+        input.focus();
+        return onEmpty?.();
+      }
       ui.drafts[id] = '';
       onAdd(text);
       $(id)?.focus();
@@ -162,6 +182,8 @@ function nameField(item, label, onRename) {
 
 function addRoomFromUi(name) {
   const { room, isNew } = selectOrAddRoom(name);
+  ui.namingRoom = false;
+  if (isNew) addChores([], room, true);
   say(isNew ? `Added ${room.name}. Now say what it needs.` : `${room.name} selected.`);
   commit();
 }
@@ -174,16 +196,16 @@ function planView() {
       h('p', {}, 'Tap Speak and say a room, then say everything it needs. Or start with one of these.'),
       h('div', { class: 'suggestions' }, ['Kitchen', 'Bathroom', 'Living room', 'Bedroom'].map((name) =>
         h('button', { class: 'secondary', type: 'button', onclick: () => addRoomFromUi(name) }, name))),
-      addForm('new-room', 'Another room', 'Add room', addRoomFromUi));
+      addForm('new-room', 'Another room', 'Add room', addRoomFromUi, askForRoom));
   }
   const total = choreCount();
   return [h('div', { class: 'plan' },
     h('nav', { class: 'rooms-column', 'aria-label': 'Rooms' },
       h('div', { class: 'rooms' }, state.rooms.map((r) => h('button', {
         class: 'room-tab', id: `room-${r.id}`, type: 'button', 'aria-current': r === room && 'true',
-        onclick: () => { state.selectedRoomId = r.id; commit(); say(hint()); },
+        onclick: () => { state.selectedRoomId = r.id; ui.namingRoom = false; commit(); say(hint()); },
       }, h('span', {}, r.name), h('span', { 'aria-label': plural(r.chores.length, 'chore') }, String(r.chores.length))))),
-      addForm('new-room', 'New room', 'Add', addRoomFromUi)),
+      addForm('new-room', 'New room', 'Add', addRoomFromUi, askForRoom)),
     h('section', { class: 'room', 'aria-label': room.name },
       h('div', { class: 'row' },
         nameField(room, 'Room name', (name) => { $(`room-${room.id}`).firstChild.textContent = name; }),
@@ -362,19 +384,21 @@ function historyView() {
 // ---------- Voice ----------
 
 function onPlanSpeech(text) {
-  const action = parsePlan(text, state.rooms.map((room) => room.name));
+  const action = ui.namingRoom ? parseRoomReply(text) : parsePlan(text, state.rooms.map((room) => room.name));
   if (!action) return;
+  if (action.type === 'askRoom') return askForRoom();
+  ui.namingRoom = false;
+  if (action.type === 'cancel') return say('No room added.');
   if (action.type === 'stopListening') return voice.stop();
   if (action.type === 'start') return startSession();
   if (action.type === 'undo') {
-    const removed = undoAdd();
-    say(removed ? `Removed ${plural(removed, 'chore')}.` : 'Nothing to undo.');
+    say(undoAdd());
     return commit();
   }
   if (action.type === 'room') return addRoomFromUi(action.name);
   if (!action.room && !selectedRoom()) return say('Say a room first, such as “kitchen”.');
-  const room = action.room ? selectOrAddRoom(action.room).room : selectedRoom();
-  addChores(action.chores, room);
+  const { room, isNew } = action.room ? selectOrAddRoom(action.room) : { room: selectedRoom(), isNew: false };
+  addChores(action.chores, room, isNew);
   say(`Added to ${room.name}: ${action.chores.join(', ')}`);
   commit();
 }
@@ -397,6 +421,7 @@ const voice = new Voice({
   onText: onSpeech,
   onInterim: (text) => { $('heard').textContent = text; },
   onState: (on, reason) => {
+    ui.namingRoom = false;
     $('mic').setAttribute('aria-pressed', String(on));
     $('mic-label').textContent = on ? 'Listening' : 'Speak';
     $('heard').textContent = '';
